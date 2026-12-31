@@ -45,6 +45,12 @@ type query struct {
 	unsafeIsolationDangers []error
 	isInTx                 bool
 
+	// handedIn is the caller's single value as it was before the first
+	// attempt decoded into it. nilRows records that the caller's slice was
+	// passed in nil (answer.go).
+	handedIn reflect.Value
+	nilRows  bool
+
 	// Used when providing the position of errors in a query.
 	// The fully qualified edgeql file path.
 	// If cmd is not from it's own file then use the value "query".
@@ -150,6 +156,7 @@ func NewQuery(
 	} else {
 		q.out, err = introspect.ValueOfSlice(out)
 		if err == nil {
+			q.nilRows = q.out.IsNil()
 			q.out.SetLen(0)
 		}
 	}
@@ -221,6 +228,10 @@ func RunQuery(
 	}
 
 	err = c.granularFlow(ctx, q)
+	if err != nil {
+		// nothing an attempt read belongs to the caller (answer.go)
+		q.dropAnswer()
+	}
 
 	var edbErr gelerr.Error
 	if errors.As(err, &edbErr) &&
