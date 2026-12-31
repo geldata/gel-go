@@ -214,7 +214,7 @@ func (c *protocolConnection) execute1pX(
 		return gelerr.NewClientConnectionClosedError("", e)
 	}
 
-	tmp := q.out
+	tmp := q.beginAnswer()
 	if q.expCard == AtMostOne {
 		err = ErrZeroResults
 	}
@@ -272,7 +272,7 @@ func (c *protocolConnection) execute1pX(
 		return wrapAll(err, r.Err)
 	}
 
-	if !q.flat() && q.fmt != Null {
+	if err == nil && !q.flat() && q.fmt != Null {
 		q.out.Set(tmp)
 	}
 
