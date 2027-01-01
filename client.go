@@ -77,51 +77,66 @@ func (c *Client) EnsureConnected(ctx context.Context) error {
 // and returns an error if called more than once.
 func (c *Client) Close() error { return c.pool.Close() }
 
+// Every entry point below acquires its connection through Pool.With, which
+// releases it in a defer: a call that ends in a panic does not leak a
+// connection (internal/client/pool.go).
+
+// query acquires a connection for one statement that reads rows.
+func (c *Client) query(
+	ctx context.Context,
+	method, cmd string,
+	out interface{},
+	args []interface{},
+) error {
+	return c.pool.With(ctx, func(conn *gel.PoolConn) error {
+		return gel.RunQuery(
+			ctx,
+			conn,
+			method,
+			cmd,
+			out,
+			args,
+			c.pool.State,
+			&c.pool.QueryConfig,
+			false,
+		)
+	})
+}
+
+// script acquires a connection for one command that reads no rows.
+func (c *Client) script(
+	ctx context.Context,
+	method, cmd string,
+	args []interface{},
+) error {
+	return c.pool.With(ctx, func(conn *gel.PoolConn) error {
+		q, err := gel.NewQuery(
+			method,
+			cmd,
+			args,
+			conn.Capabilities1pX(),
+			gel.CopyState(c.pool.State),
+			nil,
+			true,
+			&c.pool.QueryConfig,
+			false,
+		)
+		if err != nil {
+			return err
+		}
+
+		return conn.ScriptFlow(ctx, q)
+	})
+}
+
 // Execute an EdgeQL command (or commands).
 func (c *Client) Execute(ctx context.Context, cmd string, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	q, err := gel.NewQuery(
-		"Execute",
-		cmd,
-		args,
-		conn.Capabilities1pX(),
-		gel.CopyState(c.pool.State),
-		nil,
-		true,
-		&c.pool.QueryConfig,
-		false,
-	)
-	if err != nil {
-		return err
-	}
-
-	err = conn.ScriptFlow(ctx, q)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.script(ctx, "Execute", cmd, args)
 }
 
 // Query runs a query and returns the results.
 func (c *Client) Query(ctx context.Context, cmd string, out interface{}, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = gel.RunQuery(
-		ctx,
-		conn,
-		"Query",
-		cmd,
-		out,
-		args,
-		c.pool.State,
-		&c.pool.QueryConfig,
-		false,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.query(ctx, "Query", cmd, out, args)
 }
 
 // needed for dock link [gelerr.NoDataError]
@@ -133,114 +148,29 @@ var _ = gelerr.NoDataError
 // argument is an optional type the out argument will be set to missing instead
 // of returning a NoDataError.
 func (c *Client) QuerySingle(ctx context.Context, cmd string, out interface{}, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = gel.RunQuery(
-		ctx,
-		conn,
-		"QuerySingle",
-		cmd,
-		out,
-		args,
-		c.pool.State,
-		&c.pool.QueryConfig,
-		false,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.query(ctx, "QuerySingle", cmd, out, args)
 }
 
 // QueryJSON runs a query and returns the results as JSON.
 func (c *Client) QueryJSON(ctx context.Context, cmd string, out *[]byte, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = gel.RunQuery(
-		ctx,
-		conn,
-		"QueryJSON",
-		cmd,
-		out,
-		args,
-		c.pool.State,
-		&c.pool.QueryConfig,
-		false,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.query(ctx, "QueryJSON", cmd, out, args)
 }
 
 // QuerySingleJSON runs a singleton-returning query.
 // If the query executes successfully but doesn't have a result
 // a [gelerr.NoDataError] is returned.
 func (c *Client) QuerySingleJSON(ctx context.Context, cmd string, out interface{}, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = gel.RunQuery(
-		ctx,
-		conn,
-		"QuerySingleJSON",
-		cmd,
-		out,
-		args,
-		c.pool.State,
-		&c.pool.QueryConfig,
-		false,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.query(ctx, "QuerySingleJSON", cmd, out, args)
 }
 
 // QuerySQL runs a SQL query and returns the results.
 func (c *Client) QuerySQL(ctx context.Context, cmd string, out interface{}, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = gel.RunQuery(
-		ctx,
-		conn,
-		"QuerySQL",
-		cmd,
-		out,
-		args,
-		c.pool.State,
-		&c.pool.QueryConfig,
-		false,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.query(ctx, "QuerySQL", cmd, out, args)
 }
 
 // ExecuteSQL executes a SQL command (or commands).
 func (c *Client) ExecuteSQL(ctx context.Context, cmd string, args ...interface{}) error { //nolint:lll
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	q, err := gel.NewQuery(
-		"ExecuteSQL",
-		cmd,
-		args,
-		conn.Capabilities1pX(),
-		gel.CopyState(c.pool.State),
-		nil,
-		true,
-		&c.pool.QueryConfig,
-		false,
-	)
-	if err != nil {
-		return err
-	}
-
-	err = conn.ScriptFlow(ctx, q)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.script(ctx, "ExecuteSQL", cmd, args)
 }
 
 // Tx runs action in a transaction retrying failed attempts. Queries must be
@@ -254,16 +184,12 @@ func (c *Client) ExecuteSQL(ctx context.Context, cmd string, args ...interface{}
 // using [Client.WithRetryOptions].  See [gelcfg.RetryRule] for more details on
 // how they work.
 func (c *Client) Tx(ctx context.Context, action geltypes.TxBlock) error {
-	conn, err := c.pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-
-	err = conn.Tx(
-		ctx,
-		action,
-		c.pool.State,
-		&c.pool.QueryConfig,
-	)
-	return gel.FirstError(err, c.pool.Release(conn, err))
+	return c.pool.With(ctx, func(conn *gel.PoolConn) error {
+		return conn.Tx(
+			ctx,
+			action,
+			c.pool.State,
+			&c.pool.QueryConfig,
+		)
+	})
 }

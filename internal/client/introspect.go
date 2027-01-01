@@ -47,11 +47,6 @@ func Describe(
 	cmd string,
 	filename string,
 ) (*CommandDescription, error) {
-	conn, err := c.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	q := &query{
 		method:       "Query",
 		cmd:          cmd,
@@ -64,20 +59,22 @@ func Describe(
 		filename: filename,
 	}
 
-	r, err := conn.conn.acquireReader(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var d *CommandDescription
+	err := c.With(ctx, func(conn *PoolConn) error {
+		r, err := conn.conn.acquireReader(ctx)
+		if err != nil {
+			return err
+		}
 
-	deadline, _ := ctx.Deadline()
-	err = conn.conn.soc.SetDeadline(deadline)
-	if err != nil {
-		return nil, err
-	}
+		deadline, _ := ctx.Deadline()
+		err = conn.conn.soc.SetDeadline(deadline)
+		if err != nil {
+			return err
+		}
 
-	d, err := conn.conn.parse1pX(r, q)
-	err = FirstError(err, conn.conn.releaseReader(r))
-	err = FirstError(err, c.Release(conn, err))
+		d, err = conn.conn.parse1pX(r, q)
+		return FirstError(err, conn.conn.releaseReader(r))
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -92,11 +89,6 @@ func DescribeV2(
 	cmd string,
 	filename string,
 ) (*CommandDescriptionV2, error) {
-	conn, err := c.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	q := &query{
 		method:       "Query",
 		lang:         EdgeQL,
@@ -111,20 +103,22 @@ func DescribeV2(
 		filename: filename,
 	}
 
-	r, err := conn.conn.acquireReader(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var d *CommandDescriptionV2
+	err := c.With(ctx, func(conn *PoolConn) error {
+		r, err := conn.conn.acquireReader(ctx)
+		if err != nil {
+			return err
+		}
 
-	deadline, _ := ctx.Deadline()
-	err = conn.conn.soc.SetDeadline(deadline)
-	if err != nil {
-		return nil, err
-	}
+		deadline, _ := ctx.Deadline()
+		err = conn.conn.soc.SetDeadline(deadline)
+		if err != nil {
+			return err
+		}
 
-	d, err := conn.conn.parse2pX(r, q)
-	err = FirstError(err, conn.conn.releaseReader(r))
-	err = FirstError(err, c.Release(conn, err))
+		d, err = conn.conn.parse2pX(r, q)
+		return FirstError(err, conn.conn.releaseReader(r))
+	})
 	if err != nil {
 		return nil, err
 	}
