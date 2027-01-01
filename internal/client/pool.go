@@ -245,6 +245,45 @@ func (p *Pool) Release(conn *transactableConn, err error) error {
 	return nil
 }
 
+// PoolConn is a connection that the pool lends to one call, see With.
+type PoolConn = transactableConn
+
+// With acquires a connection, runs call with it and releases it.
+//
+// The connection is released in a defer. A call that does not return (a
+// panic, or runtime.Goexit) would otherwise skip the release, and a
+// connection that is never released holds one of the pool's Concurrency
+// slots until the process ends. Such a connection is closed instead of
+// reused: it may be inside a transaction or in the middle of a response.
+// The panic is not recovered here, so the caller sees it unchanged.
+func (p *Pool) With(
+	ctx context.Context,
+	call func(*PoolConn) error,
+) error {
+	conn, err := p.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+
+	returned := false
+	defer func() {
+		if !returned {
+			p.abandon(conn)
+		}
+	}()
+
+	err = call(conn)
+	returned = true
+
+	return FirstError(err, p.Release(conn, err))
+}
+
+// abandon closes a connection whose call did not return and frees its slot.
+func (p *Pool) abandon(conn *transactableConn) {
+	_ = conn.conn.soc.Close()
+	p.potentialConns <- struct{}{}
+}
+
 // EnsureConnected forces the pool to connect if it hasn't already.
 func (p *Pool) EnsureConnected(ctx context.Context) error {
 	conn, err := p.Acquire(ctx)
