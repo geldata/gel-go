@@ -222,3 +222,16 @@ func (r *Reader) PopString() string {
 	r.Buf = r.Buf[n:]
 	return val
 }
+
+// Abandon reads what a closed socket still delivers and drops it, up to the
+// error that ends the stream, so that soc.Read can exit: with nobody to take
+// its chunks it stays parked on the full channel. It is for a reader whose
+// owner is gone, as after a panic while a message was read. The reader is
+// not usable afterwards.
+func (r *Reader) Abandon() {
+	for r.Err == nil {
+		d := <-r.toBeDeserialized
+		r.Err = d.Err
+		d.Release()
+	}
+}

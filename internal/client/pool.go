@@ -122,35 +122,9 @@ func (p *Pool) Acquire(
 		return nil, gelerrint.NewInterfaceError("client closed", nil)
 	}
 
-	p.potentialConnsMutext.Lock()
-	if p.potentialConns == nil {
-		conn, err := p.newConn(ctx)
-		if err != nil {
-			p.potentialConnsMutext.Unlock()
-			return nil, err
-		}
-
-		if p.Concurrency == 0 {
-			// The user did not set Concurrency in provided Options.
-			// See if the server sends a suggested max size.
-			suggested, ok := conn.Cfg.ServerSettings.
-				GetOk("suggested_pool_concurrency")
-			if ok {
-				p.Concurrency = suggested.(int)
-			} else {
-				p.Concurrency = DefaultConcurrency
-			}
-		}
-
-		p.potentialConns = make(chan struct{}, p.Concurrency)
-		for i := 0; i < p.Concurrency-1; i++ {
-			p.potentialConns <- struct{}{}
-		}
-
-		p.potentialConnsMutext.Unlock()
-		return conn, nil
+	if conn, first, err := p.firstConn(ctx); first {
+		return conn, err
 	}
-	p.potentialConnsMutext.Unlock()
 
 	// force do nothing if context is expired
 	select {
@@ -178,16 +152,67 @@ func (p *Pool) Acquire(
 			}
 			continue
 		case <-p.potentialConns:
-			conn, err := p.newConn(ctx)
-			if err != nil {
-				p.potentialConns <- struct{}{}
-				return nil, err
-			}
-			return conn, nil
+			return p.dialForSlot(ctx)
 		case <-ctx.Done():
 			return nil, fmt.Errorf("gel: %w", ctx.Err())
 		}
 	}
+}
+
+// firstConn dials the pool's first connection and sizes the pool from what
+// the server said on it. first is false when the pool is sized already.
+// The mutex is released in a defer: a dial that panics must not leave it
+// locked, or every later Acquire, and Close, blocks forever.
+func (p *Pool) firstConn(
+	ctx context.Context,
+) (conn *transactableConn, first bool, err error) {
+	p.potentialConnsMutext.Lock()
+	defer p.potentialConnsMutext.Unlock()
+
+	if p.potentialConns != nil {
+		return nil, false, nil
+	}
+
+	conn, err = p.newConn(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+
+	if p.Concurrency == 0 {
+		// The user did not set Concurrency in provided Options.
+		// See if the server sends a suggested max size.
+		suggested, ok := conn.Cfg.ServerSettings.
+			GetOk("suggested_pool_concurrency")
+		if ok {
+			p.Concurrency = suggested.(int)
+		} else {
+			p.Concurrency = DefaultConcurrency
+		}
+	}
+
+	p.potentialConns = make(chan struct{}, p.Concurrency)
+	for i := 0; i < p.Concurrency-1; i++ {
+		p.potentialConns <- struct{}{}
+	}
+
+	return conn, true, nil
+}
+
+// dialForSlot dials a connection for the slot its caller took out of
+// potentialConns. The slot goes back when the dial gives no connection: on
+// an error, and in a defer so that a dial that panics frees it too.
+func (p *Pool) dialForSlot(ctx context.Context) (*transactableConn, error) {
+	connected := false
+	defer func() {
+		if !connected {
+			p.potentialConns <- struct{}{}
+		}
+	}()
+
+	conn, err := p.newConn(ctx)
+	connected = err == nil
+
+	return conn, err
 }
 
 // Release puts a connection back in the pool.
