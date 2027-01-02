@@ -68,8 +68,21 @@ func connectWithTimeout(
 		return nil, err
 	}
 
+	return handshake(ctx, socket, cfg, caches)
+}
+
+// handshake makes a connection of a socket that was just opened. Until it
+// returns nothing else owns the socket. So when it does not return, on a
+// panic while a message of the handshake is read, the socket is closed here
+// and what it still delivers is dropped, so that soc.Read can exit.
+func handshake(
+	ctx context.Context,
+	socket *autoClosingSocket,
+	cfg *connConfig,
+	caches cacheCollection,
+) (*protocolConnection, error) {
 	deadline, _ := ctx.Deadline()
-	err = socket.SetDeadline(deadline)
+	err := socket.SetDeadline(deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +98,16 @@ func connectWithTimeout(
 	go soc.Read(socket, soc.NewMemPool(4, 256*1024), toBeDeserialized)
 	r := buff.NewReader(toBeDeserialized)
 
+	returned := false
+	defer func() {
+		if !returned {
+			_ = socket.Close()
+			go r.Abandon()
+		}
+	}()
+
 	err = conn.connect(r, cfg)
+	returned = true
 	if err != nil {
 		return nil, err
 	}
